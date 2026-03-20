@@ -1,0 +1,78 @@
+import { app } from 'electron';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+function ensureDirNameSafe(input) {
+    // Keep IDs as timestamps by default.
+    return input.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+export async function storagePaths() {
+    const userData = app.getPath('userData');
+    const baseDir = path.join(userData, 'diary-emotion-art');
+    const entriesDir = path.join(baseDir, 'entries');
+    const artDir = path.join(baseDir, 'art');
+    await fs.mkdir(entriesDir, { recursive: true });
+    await fs.mkdir(artDir, { recursive: true });
+    return { baseDir, entriesDir, artDir };
+}
+export async function saveDiaryEntry(params) {
+    const { text, dominantEmotion, emotionScores, artPngDataUrl } = params;
+    const createdAt = params.createdAt ?? new Date();
+    const id = ensureDirNameSafe(String(createdAt.getTime()));
+    const { entriesDir, artDir } = await storagePaths();
+    const artFileName = `art-${id}.png`;
+    const artAbsPath = path.join(artDir, artFileName);
+    // artPngDataUrl is expected like: data:image/png;base64,.... (renderer sends it)
+    const base64 = artPngDataUrl.replace(/^data:image\/png;base64,/, '');
+    const buffer = Buffer.from(base64, 'base64');
+    await fs.writeFile(artAbsPath, buffer);
+    const entry = {
+        id,
+        createdAt: createdAt.toISOString(),
+        text,
+        dominantEmotion,
+        emotionScores,
+        artFileName,
+    };
+    const entryPath = path.join(entriesDir, `entry-${id}.json`);
+    await fs.writeFile(entryPath, JSON.stringify(entry, null, 2), 'utf-8');
+    const artUrl = pathToFileURL(artAbsPath).toString();
+    const previewText = text.trim().slice(0, 80) || '(empty)';
+    const summary = {
+        id,
+        createdAt: entry.createdAt,
+        dominantEmotion,
+        previewText,
+        emotionScores,
+        artUrl,
+    };
+    return summary;
+}
+export async function listDiaryEntries() {
+    const { entriesDir } = await storagePaths();
+    const files = await fs.readdir(entriesDir);
+    const entryFiles = files.filter((f) => f.endsWith('.json'));
+    const entries = [];
+    for (const fileName of entryFiles) {
+        try {
+            const raw = await fs.readFile(path.join(entriesDir, fileName), 'utf-8');
+            const stored = JSON.parse(raw);
+            const artAbsPath = path.join(path.dirname(entriesDir), 'art', stored.artFileName);
+            const artUrl = pathToFileURL(artAbsPath).toString();
+            entries.push({
+                id: stored.id,
+                createdAt: stored.createdAt,
+                dominantEmotion: stored.dominantEmotion,
+                previewText: stored.text.trim().slice(0, 80) || '(empty)',
+                emotionScores: stored.emotionScores,
+                artUrl,
+            });
+        }
+        catch {
+            // Ignore broken entries rather than failing the whole list.
+        }
+    }
+    entries.sort((a, b) => (b.createdAt < a.createdAt ? -1 : 1));
+    return entries.slice(0, 20);
+}
+//# sourceMappingURL=storage.js.map
